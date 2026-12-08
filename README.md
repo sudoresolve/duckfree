@@ -10,10 +10,10 @@ When you're on a FaceTime call, macOS lowers the volume of all other audio. Ther
 
 ## What DuckFree does
 
-DuckFree lists the apps that are playing sound right now, each with a slider from 0% to 200%. Moving a slider takes over that app's audio and replays it through your current speaker at the volume you chose. That gives you:
+DuckFree lists the apps that are playing sound right now, each with a slider from 0% to 400%. Moving a slider takes over that app's audio and replays it through your current speaker at the volume you chose. That gives you:
 
 - independent volume for each app, all through the same speaker
-- the ability to boost an app that FaceTime has turned down
+- the ability to boost an app that FaceTime has turned down (up to 400%, with a soft limiter that rounds off peaks so big boosts distort less than hard clipping; below 100% the audio is untouched)
 
 DuckFree leaves FaceTime's own audio alone by default, so your call volume is never touched. You only need sliders for the *other* apps. If you do want a slider for FaceTime itself, turn on **Allow adjusting FaceTime's own volume** in the menu (this can change call audio, so it is off by default).
 

@@ -136,6 +136,16 @@ func group(_ procs: [AudioProc]) -> [AppGroup] {
     return groups.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
 
+// Gentle limiter used only when an app is boosted above 100%: leaves everything below 0.8
+// untouched and rounds off peaks above it, so large boosts distort far less than hard clipping.
+@inline(__always) func softLimit(_ x: Float) -> Float {
+    let t: Float = 0.8
+    let a = abs(x)
+    if a <= t { return x }
+    let o = t + (1 - t) * tanhf((a - t) / (1 - t))
+    return x < 0 ? -o : o
+}
+
 // MARK: - One tapped app
 
 final class AppTap {
@@ -212,11 +222,21 @@ final class AppTap {
                 let outFloats = Int(ob.mDataByteSize) / MemoryLayout<Float>.size
                 let frames = min(outFloats / outCh, inFloats / inCh)
                 let ch = min(inCh, outCh)
-                for f in 0..<frames {
-                    for c in 0..<ch {
-                        let s = src[f * inCh + c]
-                        peak = max(peak, abs(s))
-                        dst[f * outCh + c] = s * g
+                if g > 1 {
+                    for f in 0..<frames {
+                        for c in 0..<ch {
+                            let s = src[f * inCh + c]
+                            peak = max(peak, abs(s))
+                            dst[f * outCh + c] = softLimit(s * g)
+                        }
+                    }
+                } else {
+                    for f in 0..<frames {
+                        for c in 0..<ch {
+                            let s = src[f * inCh + c]
+                            peak = max(peak, abs(s))
+                            dst[f * outCh + c] = s * g
+                        }
                     }
                 }
             }
@@ -425,7 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pct.font = .menuFont(ofSize: 12)
         pct.textColor = .secondaryLabelColor
 
-        let slider = GainSlider(value: Double(gains[g.key] ?? 1.0), minValue: 0, maxValue: 2,
+        let slider = GainSlider(value: Double(gains[g.key] ?? 1.0), minValue: 0, maxValue: 4,
                                 target: self, action: #selector(sliderChanged(_:)))
         slider.frame = NSRect(x: 14, y: 4, width: 232, height: 18)
         slider.key = g.key; slider.valueLabel = pct; slider.appGroup = g
@@ -437,7 +457,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func sliderChanged(_ s: GainSlider) {
         var v = Float(s.doubleValue)
-        if abs(v - 1.0) < 0.03 { v = 1.0; s.doubleValue = 1.0 }   // snap to 100%
+        if abs(v - 1.0) < 0.05 { v = 1.0; s.doubleValue = 1.0 }   // snap to 100%
         s.valueLabel?.stringValue = "\(Int((v * 100).rounded()))%"
         gains[s.key] = v
         dlog("slider \(s.key) -> \(v)")
@@ -497,7 +517,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.2"
+        a.messageText = "DuckFree 1.3"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")
