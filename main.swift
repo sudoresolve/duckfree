@@ -69,6 +69,10 @@ func audioProcesses() -> [AudioProc] {
     }
 }
 
+func isRunningInput(_ obj: AudioObjectID) -> Bool {
+    (u32Prop(obj, kAudioProcessPropertyIsRunningInput) ?? 0) != 0
+}
+
 func isRunningOutput(_ p: AudioProc) -> Bool {
     (u32Prop(p.obj, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0
 }
@@ -136,13 +140,15 @@ func group(_ procs: [AudioProc]) -> [AppGroup] {
     return groups.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
 
-// Gentle limiter used only when an app is boosted above 100%: leaves everything below 0.8
-// untouched and rounds off peaks above it, so large boosts distort far less than hard clipping.
-@inline(__always) func softLimit(_ x: Float) -> Float {
-    let t: Float = 0.8
+// Gentle limiter. `ceiling` is the loudest level the signal may reach before macOS applies its
+// own attenuation: 1.0 normally, or the call-duck boost while a call is active (macOS ducks the
+// boosted signal back below full scale, so the limiter must not cap it at 1.0).
+@inline(__always) func softLimit(_ x: Float, ceiling c: Float) -> Float {
+    let t: Float = 0.8 * c
     let a = abs(x)
     if a <= t { return x }
-    let o = t + (1 - t) * tanhf((a - t) / (1 - t))
+    let r = c - t
+    let o = t + r * tanhf((a - t) / r)
     return x < 0 ? -o : o
 }
 
@@ -151,6 +157,7 @@ func group(_ procs: [AudioProc]) -> [AppGroup] {
 final class AppTap {
     let procs: [AudioObjectID]
     let gain = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    let boost = UnsafeMutablePointer<Float>.allocate(capacity: 1)   // call-duck compensation (linear)
     let stats: UnsafeMutablePointer<Int> = {
         let p = UnsafeMutablePointer<Int>.allocate(capacity: 6); p.initialize(repeating: 0, count: 6); return p
     }()
@@ -158,9 +165,10 @@ final class AppTap {
     private var aggID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
 
-    init?(procs: [AudioObjectID], outputUID: String, gain g: Float, error: inout String) {
+    init?(procs: [AudioObjectID], outputUID: String, gain g: Float, boost b: Float = 1, error: inout String) {
         self.procs = procs
         gain.initialize(to: g)
+        boost.initialize(to: b)
 
         let tapDesc = CATapDescription(stereoMixdownOfProcesses: procs)
         tapDesc.uuid = UUID()
@@ -198,7 +206,10 @@ final class AppTap {
         dlog("aggregate created id=\(aggID) output=\(outputUID)")
 
         let gainPtr = gain
+        let boostPtr = boost
         let st6 = stats
+        var gCur = g          // smoothed user gain
+        var bCur = b          // smoothed duck boost: eases in slowly, drops quickly
         let block: AudioDeviceIOBlock = { _, inData, _, outData, _ in
             let g = gainPtr.pointee
             let ins = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
@@ -222,21 +233,17 @@ final class AppTap {
                 let outFloats = Int(ob.mDataByteSize) / MemoryLayout<Float>.size
                 let frames = min(outFloats / outCh, inFloats / inCh)
                 let ch = min(inCh, outCh)
-                if g > 1 {
-                    for f in 0..<frames {
-                        for c in 0..<ch {
-                            let s = src[f * inCh + c]
-                            peak = max(peak, abs(s))
-                            dst[f * outCh + c] = softLimit(s * g)
-                        }
-                    }
-                } else {
-                    for f in 0..<frames {
-                        for c in 0..<ch {
-                            let s = src[f * inCh + c]
-                            peak = max(peak, abs(s))
-                            dst[f * outCh + c] = s * g
-                        }
+                let gTarget = gainPtr.pointee, bTarget = boostPtr.pointee
+                for f in 0..<frames {
+                    gCur += (gTarget - gCur) * 0.002
+                    bCur += (bTarget - bCur) * (bTarget > bCur ? 0.00007 : 0.0008)
+                    let eff = gCur * bCur
+                    for c in 0..<ch {
+                        let s = src[f * inCh + c]
+                        peak = max(peak, abs(s))
+                        var y = s * eff
+                        if eff > 1 { y = softLimit(y, ceiling: max(bCur, 1)) }
+                        dst[f * outCh + c] = y
                     }
                 }
             }
@@ -262,7 +269,7 @@ final class AppTap {
         if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID); tapID = AudioObjectID(kAudioObjectUnknown) }
     }
 
-    deinit { teardown(); gain.deallocate(); stats.deallocate() }
+    deinit { teardown(); gain.deallocate(); boost.deallocate(); stats.deallocate() }
 }
 
 // MARK: - Logging
@@ -305,6 +312,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
         RunLoop.main.add(t, forMode: .common)
         timer = t
+        refreshFaceTimeProcs()
+        let c = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.callTick() }
+        RunLoop.main.add(c, forMode: .common)
+        callTimer = c
     }
 
     func applicationWillTerminate(_ n: Notification) { resetAll() }
@@ -322,10 +333,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // but only list apps that are playing sound right now
         var out = group(procs).filter { $0.procs.contains(where: playing.contains) }
         if !showFaceTime { out.removeAll { isCallKey($0.key) } }
+        if callActive, let o = taps[othersKey] {
+            out.append(AppGroup(key: othersKey, name: "Everything else (during call)", procs: o.procs))
+        }
         return out
     }
 
     var showFaceTime = UserDefaults.standard.bool(forKey: "showFaceTime")
+
+    // FaceTime duck compensation. While a FaceTime call is active, macOS lowers every other
+    // app by roughly 20-30 dB. DuckFree mutes those apps' direct audio, replays it boosted by
+    // `duckBoostDB`, and macOS's own attenuation then brings it back to a normal level.
+    let othersKey = "others"
+    var duckBoostDB: Float = (UserDefaults.standard.object(forKey: "duckBoostDB") as? Float) ?? 15
+    var callActive = false
+    var callOnCount = 0
+    var ftObjs: [AudioObjectID] = []
+    var callTimer: Timer?
+
+    func boostLinear() -> Float { callActive ? powf(10, duckBoostDB / 20) : 1 }
+
+    func applyBoost() {
+        let b = boostLinear()
+        for (k, t) in taps where !isCallKey(k) { t.boost.pointee = b }
+    }
+
+    func refreshFaceTimeProcs() {
+        ftObjs = audioProcesses().filter { isFaceTimeProcess($0.bundleID) }.map { $0.obj }
+    }
+
+    // Everything that isn't FaceTime, DuckFree itself, or already tapped on its own.
+    func othersProcs() -> [AudioObjectID] {
+        let tappedElsewhere = Set(taps.filter { $0.key != othersKey }.values.flatMap { $0.procs })
+        return audioProcesses()
+            .filter { !isFaceTimeProcess($0.bundleID) && !$0.bundleID.lowercased().contains("unduck")
+                      && !tappedElsewhere.contains($0.obj) }
+            .map { $0.obj }
+    }
+
+    func ensureOthers() {
+        guard callActive, duckBoostDB > 0, taps[othersKey] == nil else { return }
+        let procs = othersProcs()
+        guard !procs.isEmpty, let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { return }
+        var err = ""
+        if let t = AppTap(procs: procs, outputUID: uid, gain: gains[othersKey] ?? 1.0, boost: 1, error: &err) {
+            taps[othersKey] = t
+            dlog("others tap created: \(procs.count) processes")
+        } else {
+            dlog("others tap failed: \(err)")
+        }
+    }
+
+    func removeOthers() {
+        taps[othersKey]?.teardown()
+        taps[othersKey] = nil
+    }
+
+    func setCall(_ active: Bool) {
+        guard active != callActive else { return }
+        callActive = active
+        dlog("call \(active ? "started" : "ended"): boost=\(duckBoostDB) dB")
+        if active {
+            ensureOthers()
+            applyBoost()
+        } else {
+            // Drop the boost first, then hand the audio straight back to the apps.
+            for (k, t) in taps where !isCallKey(k) { t.boost.pointee = 1 }
+            removeOthers()
+        }
+    }
+
+    // Runs 10x a second so the boost is released almost as soon as the call's microphone stops.
+    func callTick() {
+        let on = ftObjs.contains(where: isRunningInput)
+        callOnCount = on ? callOnCount + 1 : 0
+        if !callActive, duckBoostDB > 0, callOnCount >= 3 { setCall(true) }
+        else if callActive, !on || duckBoostDB <= 0 { setCall(false) }
+    }
+
+    @objc func setDuckBoost(_ s: NSMenuItem) {
+        duckBoostDB = Float(s.tag)
+        UserDefaults.standard.set(duckBoostDB, forKey: "duckBoostDB")
+        if callActive {
+            if duckBoostDB > 0 { ensureOthers(); applyBoost() } else { setCall(false) }
+        }
+    }
     func isCallKey(_ key: String) -> Bool { key == "facetime" }
 
     var lastRoute: String?
@@ -341,6 +433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let procs = audioProcesses().filter { !$0.bundleID.lowercased().contains("unduck") }
         let all = Dictionary(uniqueKeysWithValues: group(procs).map { ($0.key, $0) })
         for (k, t) in taps {
+            if k == othersKey {
+                let p = othersProcs()
+                if !p.isEmpty, routeChanged || Set(p) != Set(t.procs) { retap(k, procs: p) }
+                continue
+            }
             guard let g = all[k] else { continue }
             if routeChanged || Set(g.procs) != Set(t.procs) { retap(k, procs: g.procs) }
         }
@@ -348,11 +445,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func retap(_ key: String, procs: [AudioObjectID]) {
         guard let old = taps[key] else { return }
-        let g = old.gain.pointee
+        let g = old.gain.pointee, b = old.boost.pointee
         old.teardown(); taps[key] = nil
         guard let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { gains[key] = nil; return }
         var err = ""
-        if let t = AppTap(procs: procs, outputUID: uid, gain: g, error: &err) {
+        if let t = AppTap(procs: procs, outputUID: uid, gain: g, boost: b, error: &err) {
             taps[key] = t; dlog("retapped \(key)")
         } else {
             gains[key] = nil; dlog("retap failed \(key): \(err)")
@@ -383,6 +480,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func tick() {
         cleanupDeadTaps()
+        refreshFaceTimeProcs()
         if !sliderDragging { maintainTaps() }
         guard menuOpen, !sliderDragging, let menu = item.menu else { return }
         let groups = visibleGroups()
@@ -422,6 +520,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ft = NSMenuItem(title: "Allow adjusting FaceTime's own volume", action: #selector(toggleFaceTime), keyEquivalent: "")
         ft.target = self; ft.state = showFaceTime ? .on : .off
         menu.addItem(ft)
+        let comp = NSMenuItem(title: "FaceTime duck compensation", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for db in [0, 10, 15, 20, 25, 30] {
+            let mi = NSMenuItem(title: db == 0 ? "Off" : "+\(db) dB", action: #selector(setDuckBoost(_:)), keyEquivalent: "")
+            mi.target = self; mi.tag = db; mi.state = Int(duckBoostDB) == db ? .on : .off
+            sub.addItem(mi)
+        }
+        comp.submenu = sub
+        menu.addItem(comp)
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -466,6 +573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func apply(group g: AppGroup, gain: Float) {
+        if g.key == othersKey { taps[othersKey]?.gain.pointee = gain; return }
         if let tap = taps[g.key] {
             if Set(tap.procs) == Set(g.procs) { tap.gain.pointee = gain; return }
             tap.teardown(); taps[g.key] = nil          // process list changed: rebuild
@@ -473,8 +581,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if gain == 1.0 { return }                      // nothing to do until it differs from 100%
         guard let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { return }
         var err = ""
-        if let tap = AppTap(procs: g.procs, outputUID: uid, gain: gain, error: &err) {
+        if let tap = AppTap(procs: g.procs, outputUID: uid, gain: gain, boost: boostLinear(), error: &err) {
             taps[g.key] = tap
+            if callActive { maintainTaps() }   // take this app out of the "everything else" tap
         } else {
             gains[g.key] = 1.0
             alert(err)
@@ -492,7 +601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         t += "\nGroups:\n"
         for g in group(audioProcesses().filter(isRunningOutput)) { t += "  \(g.name) key=\(g.key) procs=\(g.procs)\n" }
-        t += "\nGains: \(gains)\n\nActive taps:\n"
+        t += "\nCall active: \(callActive), boost \(duckBoostDB) dB, FaceTime procs \(ftObjs), mic in use: \(ftObjs.map { isRunningInput($0) })\nGains: \(gains)\n\nActive taps:\n"
         for (k, tap) in taps { t += "  \(k) gain=\(tap.gain.pointee) \(tap.statsText)\n" }
         t += "\nLog:\n" + logLines.suffix(25).joined(separator: "\n")
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string)
@@ -517,7 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.3"
+        a.messageText = "DuckFree 1.4"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")
@@ -530,7 +639,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let a = NSAlert(); a.messageText = "DuckFree"; a.informativeText = text; a.runModal()
     }
 
-    @objc func resetAction() { resetAll() }
+    @objc func resetAction() { resetAll(); if callActive { ensureOthers(); applyBoost() } }
     func resetAll() {
         for (k, t) in taps { dlog("reset \(k): gain=\(t.gain.pointee) \(t.statsText)") }
         for (_, t) in taps { t.teardown() }
