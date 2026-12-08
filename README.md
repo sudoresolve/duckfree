@@ -42,7 +42,9 @@ Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10
 ## Install
 
 1. Open `DuckFree.dmg` and drag DuckFree to Applications.
-2. DuckFree is not notarized by Apple, so the first time, right-click the app and choose **Open**. If macOS still blocks it, open System Settings > Privacy & Security and choose **Open Anyway**.
+2. If macOS says it "could not verify" DuckFree is free of malware, that is because this build is not notarized by Apple (notarizing requires a paid Apple Developer membership). It is safe to open if you trust where you got it. Do one of the following:
+   - **System Settings:** try to open DuckFree once, then go to System Settings > Privacy & Security, scroll down, click **Open Anyway** next to the DuckFree message, and confirm. (On recent macOS versions, right-click > Open no longer bypasses this.)
+   - **Or Terminal:** run `xattr -dr com.apple.quarantine /Applications/DuckFree.app`. If the block appears on the downloaded DMG itself, first run `xattr -d com.apple.quarantine ~/Downloads/DuckFree.dmg`.
 3. The first time you move a slider, macOS asks for permission to capture audio. Allow it. If you missed the prompt, allow DuckFree under System Settings > Privacy & Security > Screen & System Audio Recording.
 
 ## Use
@@ -66,6 +68,19 @@ xcode-select --install     # once, if you don't have the command-line tools
 ./build.sh                 # produces DuckFree.dmg
 ./build.sh --diagnostics   # produces DuckFree-Diagnostics.dmg with a Diagnostics menu item
 ```
+
+### Signed and notarized builds (optional)
+
+With a paid Apple Developer membership you can produce a build that opens without any warning:
+
+```
+# once: store notarization credentials in your keychain
+xcrun notarytool store-credentials duckfree-notary --apple-id <email> --team-id <TEAMID>
+
+DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=duckfree-notary ./build.sh
+```
+
+`DEVELOPER_ID` alone signs with your certificate. Adding `NOTARY_PROFILE` also notarizes and staples the app and the DMG. Without either, the script makes an ad-hoc signed build as before.
 
 The diagnostics build adds a menu item that copies a report (output device, audio processes, active taps, recent log) to the clipboard. It's useful when filing a bug report. The normal build leaves it out and doesn't log anything.
 
