@@ -1,0 +1,58 @@
+# DuckFree
+
+A small menu-bar app for macOS that gives every app its own volume slider, so you can turn your music or video back up while FaceTime is ducking it.
+
+Created by [sudoresolve](https://github.com/sudoresolve). MIT licensed.
+
+## The problem
+
+When you're on a FaceTime call, macOS lowers the volume of all other audio. There is no setting to turn that off, and the Accessibility "audio ducking" option doesn't affect FaceTime.
+
+## What DuckFree does
+
+DuckFree lists the apps that are playing sound right now, each with a slider from 0% to 200%. Moving a slider takes over that app's audio and replays it through your current speaker at the volume you chose. That gives you:
+
+- independent volume for each app, all through the same speaker
+- the ability to boost an app that FaceTime has turned down
+- a slider for FaceTime itself, so you can set the call volume separately
+
+It was tested on one Mac (macOS 27.2.1, MacBook Pro speakers) with FaceTime and Chrome. Results on other setups may differ; issues and feedback are welcome.
+
+## Requirements
+
+- macOS 14.2 or later (it uses Apple's Core Audio process taps)
+- Apple silicon or Intel
+
+## Install
+
+1. Open `DuckFree.dmg` and drag DuckFree to Applications.
+2. DuckFree is not notarized by Apple, so the first time, right-click the app and choose **Open**. If macOS still blocks it, open System Settings > Privacy & Security and choose **Open Anyway**.
+3. The first time you move a slider, macOS asks for permission to capture audio. Allow it. If you missed the prompt, allow DuckFree under System Settings > Privacy & Security > Screen & System Audio Recording.
+
+## Use
+
+Click the slider icon in the menu bar and drag an app's slider. The list updates while the menu is open, and apps that stop playing drop off it. An app you adjusted keeps its setting while it's running but quiet, such as paused music.
+
+- **Reset all to 100%** hands every app's audio back to normal.
+- **Launch at Login** starts DuckFree when you log in. Run DuckFree from the Applications folder for this to work. macOS may ask you to approve it under System Settings > General > Login Items.
+
+## Known limits
+
+- **Don't run it alongside other tools that reroute app audio** (other mixers, other "unduck" utilities, loopback drivers on the same apps). Two programs taking over the same audio conflict, and the result can be silence, doubled audio or a loud glitch when one lets go. DuckFree hides a tool called "unduck" from its list for this reason.
+- If you change your output device (for example, plug in headphones) while an app is adjusted, press **Reset all** and set the slider again.
+- Apps that play audio through several helper processes (browsers, for example) are grouped under the main app. Safari's audio comes through system processes and appears as "Safari / WebKit".
+- Some system helpers have friendly names, for example "FaceTime" for FaceTime's audio process and "Siri & Dictation" for the speech service. Others show a raw process name.
+
+## Build from source
+
+```
+xcode-select --install     # once, if you don't have the command-line tools
+./build.sh                 # produces DuckFree.dmg
+./build.sh --diagnostics   # produces DuckFree-Diagnostics.dmg with a Diagnostics menu item
+```
+
+The diagnostics build adds a menu item that copies a report (output device, audio processes, active taps, recent log) to the clipboard. It's useful when filing a bug report. The normal build leaves it out and doesn't log anything.
+
+## Credits
+
+Written by sudoresolve. Built on Apple's Core Audio process tap API.

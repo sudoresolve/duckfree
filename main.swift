@@ -1,0 +1,457 @@
+import Cocoa
+import CoreAudio
+import ServiceManagement
+
+// DuckFree by sudoresolve (https://github.com/sudoresolve) - MIT License.
+// Build with `-D DIAGNOSTICS` (./build.sh --diagnostics) to include the diagnostics menu and logging.
+
+// DuckFree: a per-app volume mixer for the menu bar.
+// Uses Core AudioProcess taps (macOS 14.2+): the chosen app's audio is captured,
+// muted at its source, and replayed to the current default output at your gain.
+
+// MARK: - Core Audio helpers
+
+let sysObj = AudioObjectID(kAudioObjectSystemObject)
+
+func addr(_ sel: AudioObjectPropertySelector,
+          _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+}
+
+func stringProp(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector) -> String? {
+    var a = addr(sel)
+    var cf: Unmanaged<CFString>? = nil
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(id, &a, 0, nil, &size, &cf) == noErr,
+          let s = cf?.takeRetainedValue() else { return nil }
+    return s as String
+}
+
+func u32Prop(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector) -> UInt32? {
+    var a = addr(sel)
+    var v: UInt32 = 0
+    var size = UInt32(MemoryLayout<UInt32>.size)
+    return AudioObjectGetPropertyData(id, &a, 0, nil, &size, &v) == noErr ? v : nil
+}
+
+func defaultOutputID() -> AudioDeviceID {
+    var a = addr(kAudioHardwarePropertyDefaultOutputDevice)
+    var id = AudioDeviceID(0)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    AudioObjectGetPropertyData(sysObj, &a, 0, nil, &size, &id)
+    return id
+}
+
+// MARK: - Finding apps that make sound
+
+struct AudioProc { let obj: AudioObjectID; let pid: pid_t; let bundleID: String }
+struct AppGroup { let key: String; let name: String; var procs: [AudioObjectID] }
+
+func audioProcesses() -> [AudioProc] {
+    var a = addr(kAudioHardwarePropertyProcessObjectList)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(sysObj, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
+    var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(sysObj, &a, 0, nil, &size, &ids) == noErr else { return [] }
+    return ids.compactMap { id in
+        guard let pid = u32Prop(id, kAudioProcessPropertyPID).map({ pid_t(bitPattern: $0) }),
+              pid != getpid() else { return nil }
+        return AudioProc(obj: id, pid: pid, bundleID: stringProp(id, kAudioProcessPropertyBundleID) ?? "")
+    }
+}
+
+func isRunningOutput(_ p: AudioProc) -> Bool {
+    (u32Prop(p.obj, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0
+}
+
+func parentPID(of pid: pid_t) -> pid_t? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.stride
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    return info.kp_eproc.e_ppid
+}
+
+// Helper processes (browser tabs, GPU processes) are folded into their parent app.
+func owningApp(_ pid: pid_t) -> NSRunningApplication? {
+    var p = pid
+    for _ in 0..<6 {
+        if let a = NSRunningApplication(processIdentifier: p), a.activationPolicy == .regular { return a }
+        guard let pp = parentPID(of: p), pp > 1 else { return nil }
+        p = pp
+    }
+    return nil
+}
+
+// System daemons that make sound on behalf of an app the user knows by another name.
+let friendlyNames: [String: String] = [
+    "com.apple.avconferenced": "FaceTime",
+    "com.apple.TelephonyUtilities": "FaceTime / Phone",
+    "com.apple.mediaremoted": "Now Playing",
+    // CoreSpeech is the system speech service behind Siri, Dictation and Voice Control.
+    "com.apple.CoreSpeech": "Siri & Dictation",
+    "com.apple.assistantd": "Siri & Dictation",
+    "com.apple.Siri": "Siri & Dictation",
+    "com.apple.sirittsd": "Siri & Dictation",
+    "com.apple.replayd": "Screen Recording",
+    "com.apple.cmio.ContinuityCaptureAgent": "Continuity Camera",
+    "com.apple.accessibility.heard": "VoiceOver / Accessibility",
+    "systemsoundserverd": "System Sounds",
+    "com.apple.PowerChime": "System Sounds",
+]
+
+func group(_ procs: [AudioProc]) -> [AppGroup] {
+    var groups: [String: AppGroup] = [:]
+    for p in procs {
+        let key: String, name: String
+        if let app = owningApp(p.pid) {
+            key = "app:\(app.processIdentifier)"
+            name = app.localizedName ?? p.bundleID
+        } else if p.bundleID.hasPrefix("com.apple.WebKit") {
+            key = "webkit"; name = "Safari / WebKit"
+        } else if let friendly = friendlyNames[p.bundleID] {
+            key = "name:\(friendly)"; name = friendly
+        } else {
+            key = "bundle:\(p.bundleID.isEmpty ? String(p.pid) : p.bundleID)"
+            name = p.bundleID.split(separator: ".").last.map(String.init) ?? "Process \(p.pid)"
+        }
+        groups[key, default: AppGroup(key: key, name: name, procs: [])].procs.append(p.obj)
+    }
+    return groups.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+}
+
+// MARK: - One tapped app
+
+final class AppTap {
+    let procs: [AudioObjectID]
+    let gain = UnsafeMutablePointer<Float>.allocate(capacity: 1)
+    let stats: UnsafeMutablePointer<Int> = {
+        let p = UnsafeMutablePointer<Int>.allocate(capacity: 6); p.initialize(repeating: 0, count: 6); return p
+    }()
+    private var tapID = AudioObjectID(kAudioObjectUnknown)
+    private var aggID = AudioObjectID(kAudioObjectUnknown)
+    private var procID: AudioDeviceIOProcID?
+
+    init?(procs: [AudioObjectID], outputUID: String, gain g: Float, error: inout String) {
+        self.procs = procs
+        gain.initialize(to: g)
+
+        let tapDesc = CATapDescription(stereoMixdownOfProcesses: procs)
+        tapDesc.uuid = UUID()
+        tapDesc.muteBehavior = .mutedWhenTapped
+        tapDesc.isPrivate = true
+        tapDesc.name = "DuckFree"
+
+        var st = AudioHardwareCreateProcessTap(tapDesc, &tapID)
+        guard st == noErr else {
+            error = "Could not tap audio (error \(st)). Allow DuckFree under System Settings > Privacy & Security > Screen & System Audio Recording."
+            dlog("CreateProcessTap failed: \(st)")
+            return nil
+        }
+        dlog("tap created id=\(tapID) procs=\(procs)")
+
+        let aggDesc: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "DuckFree Tap",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
+            kAudioAggregateDeviceTapListKey: [[
+                kAudioSubTapDriftCompensationKey: true,
+                kAudioSubTapUIDKey: tapDesc.uuid.uuidString,
+            ]],
+        ]
+        st = AudioHardwareCreateAggregateDevice(aggDesc as CFDictionary, &aggID)
+        guard st == noErr else {
+            error = "Could not create tap device (error \(st))."
+            dlog("CreateAggregateDevice failed: \(st)")
+            AudioHardwareDestroyProcessTap(tapID); tapID = AudioObjectID(kAudioObjectUnknown); return nil
+        }
+        dlog("aggregate created id=\(aggID) output=\(outputUID)")
+
+        let gainPtr = gain
+        let st6 = stats
+        let block: AudioDeviceIOBlock = { _, inData, _, outData, _ in
+            let g = gainPtr.pointee
+            let ins = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
+            let outs = UnsafeMutableAudioBufferListPointer(outData)
+            st6[0] += 1; st6[1] = ins.count; st6[3] = outs.count
+            // The tap's stream is the LAST input stream (device inputs, if any, come first).
+            guard let ib = ins.last, let src = ib.mData?.assumingMemoryBound(to: Float.self) else {
+                for ob in outs { if let d = ob.mData { memset(d, 0, Int(ob.mDataByteSize)) } }
+                return
+            }
+            let inCh = Int(ib.mNumberChannels)
+            st6[2] = inCh
+            let inFloats = Int(ib.mDataByteSize) / MemoryLayout<Float>.size
+            var peak: Float = 0
+            for (i, ob) in outs.enumerated() {
+                guard let dst = ob.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                let outCh = Int(ob.mNumberChannels)
+                memset(dst, 0, Int(ob.mDataByteSize))
+                if i == 0 { st6[4] = outCh }
+                guard i == 0, outCh > 0, inCh > 0 else { continue }
+                let outFloats = Int(ob.mDataByteSize) / MemoryLayout<Float>.size
+                let frames = min(outFloats / outCh, inFloats / inCh)
+                let ch = min(inCh, outCh)
+                for f in 0..<frames {
+                    for c in 0..<ch {
+                        let s = src[f * inCh + c]
+                        peak = max(peak, abs(s))
+                        dst[f * outCh + c] = s * g
+                    }
+                }
+            }
+            st6[5] = max(st6[5], Int(peak * 1000))
+        }
+        st = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, nil, block)
+        if st == noErr, let pid = procID { st = AudioDeviceStart(aggID, pid) }
+        guard st == noErr else {
+            error = "Could not start playback (error \(st))."
+            dlog("IOProc/Start failed: \(st)")
+            teardown(); return nil
+        }
+        dlog("IO started")
+    }
+
+    var statsText: String {
+        "calls=\(stats[0]) inBufs=\(stats[1]) inCh=\(stats[2]) outBufs=\(stats[3]) outCh=\(stats[4]) peakIn=\(Double(stats[5]) / 1000)"
+    }
+
+    func teardown() {
+        if let pid = procID { AudioDeviceStop(aggID, pid); AudioDeviceDestroyIOProcID(aggID, pid); procID = nil }
+        if aggID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggID); aggID = AudioObjectID(kAudioObjectUnknown) }
+        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID); tapID = AudioObjectID(kAudioObjectUnknown) }
+    }
+
+    deinit { teardown(); gain.deallocate(); stats.deallocate() }
+}
+
+// MARK: - Logging
+
+#if DIAGNOSTICS
+var logLines: [String] = []
+func dlog(_ s: String) {
+    let line = "\(Date()) \(s)"
+    NSLog("DuckFree: %@", s)
+    DispatchQueue.main.async { logLines.append(line); if logLines.count > 60 { logLines.removeFirst() } }
+}
+#else
+@inline(__always) func dlog(_ s: @autoclosure () -> String) {}
+#endif
+
+// MARK: - Menu UI
+
+var sliderDragging = false   // true while a slider is being dragged; the list must not rebuild then
+
+final class GainSlider: NSSlider {
+    override func mouseDown(with event: NSEvent) {
+        sliderDragging = true
+        super.mouseDown(with: event)   // returns when the mouse is released
+        sliderDragging = false
+    }
+    var key = ""
+    var valueLabel: NSTextField?
+    var appGroup: AppGroup?
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    var taps: [String: AppTap] = [:]
+    var gains: [String: Float] = [:]
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        item.button?.image = NSImage(systemSymbolName: "slider.vertical.3", accessibilityDescription: "DuckFree")
+        let m = NSMenu(); m.delegate = self; item.menu = m
+        // .common mode so the timer also fires while the menu is open (event-tracking mode)
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func applicationWillTerminate(_ n: Notification) { resetAll() }
+
+    var menuOpen = false
+    var shownSignature: [String] = []
+    var timer: Timer?
+
+    // Only apps that are playing sound right now. Other audio-rerouting tools
+    // (e.g. Unduck) are left out: tapping them silences everything.
+    func visibleGroups() -> [AppGroup] {
+        group(audioProcesses().filter { isRunningOutput($0) && !$0.bundleID.lowercased().contains("unduck") })
+    }
+
+    func signature(_ groups: [AppGroup]) -> [String] {
+        groups.map { "\($0.key):\($0.procs.sorted())" }
+    }
+
+    // Remove taps whose app has quit, so its audio path and slider setting don't linger.
+    func cleanupDeadTaps() {
+        guard !taps.isEmpty else { return }
+        let alive = Set(audioProcesses().map { $0.obj })
+        for (k, t) in taps where !t.procs.contains(where: { alive.contains($0) }) {
+            dlog("app gone, removing tap \(k)")
+            t.teardown(); taps[k] = nil; gains[k] = nil
+        }
+    }
+
+    func tick() {
+        cleanupDeadTaps()
+        guard menuOpen, !sliderDragging, let menu = item.menu else { return }
+        let groups = visibleGroups()
+        if signature(groups) != shownSignature { rebuild(menu, groups) }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        cleanupDeadTaps()
+        rebuild(menu, visibleGroups())
+    }
+
+    func rebuild(_ menu: NSMenu, _ groups: [AppGroup]) {
+        menu.removeAllItems()
+        shownSignature = signature(groups)
+
+        let title = NSMenuItem(title: groups.isEmpty ? "No app is playing audio" : "Per-app volume", action: nil, keyEquivalent: "")
+        title.isEnabled = false
+        menu.addItem(title)
+
+        for g in groups {
+            let mi = NSMenuItem()
+            mi.view = makeRow(for: g)
+            menu.addItem(mi)
+        }
+
+        menu.addItem(.separator())
+        let reset = NSMenuItem(title: "Reset all to 100%", action: #selector(resetAction), keyEquivalent: "")
+        reset.target = self; menu.addItem(reset)
+        #if DIAGNOSTICS
+        let diag = NSMenuItem(title: "Diagnostics (copies to clipboard)…", action: #selector(showDiagnostics), keyEquivalent: "")
+        diag.target = self; menu.addItem(diag)
+        #endif
+        menu.addItem(.separator())
+        let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(login)
+        let about = NSMenuItem(title: "About DuckFree", action: #selector(showAbout), keyEquivalent: "")
+        about.target = self; menu.addItem(about)
+        menu.addItem(NSMenuItem(title: "Quit DuckFree", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+    }
+
+    var names: [String: String] = [:]
+    func displayName(for key: String) -> String { names[key] ?? key }
+
+    func makeRow(for g: AppGroup) -> NSView {
+        names[g.key] = g.name
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 44))
+        let label = NSTextField(labelWithString: g.name)
+        label.frame = NSRect(x: 14, y: 24, width: 170, height: 16)
+        label.font = .menuFont(ofSize: 13)
+        let pct = NSTextField(labelWithString: "")
+        pct.frame = NSRect(x: 190, y: 24, width: 56, height: 16)
+        pct.alignment = .right
+        pct.font = .menuFont(ofSize: 12)
+        pct.textColor = .secondaryLabelColor
+
+        let slider = GainSlider(value: Double(gains[g.key] ?? 1.0), minValue: 0, maxValue: 2,
+                                target: self, action: #selector(sliderChanged(_:)))
+        slider.frame = NSRect(x: 14, y: 4, width: 232, height: 18)
+        slider.key = g.key; slider.valueLabel = pct; slider.appGroup = g
+        pct.stringValue = "\(Int(((gains[g.key] ?? 1.0) * 100).rounded()))%"
+
+        row.addSubview(label); row.addSubview(pct); row.addSubview(slider)
+        return row
+    }
+
+    @objc func sliderChanged(_ s: GainSlider) {
+        var v = Float(s.doubleValue)
+        if abs(v - 1.0) < 0.03 { v = 1.0; s.doubleValue = 1.0 }   // snap to 100%
+        s.valueLabel?.stringValue = "\(Int((v * 100).rounded()))%"
+        gains[s.key] = v
+        dlog("slider \(s.key) -> \(v)")
+        guard let g = s.appGroup else { dlog("slider has no group"); return }
+        apply(group: g, gain: v)
+    }
+
+    func apply(group g: AppGroup, gain: Float) {
+        if let tap = taps[g.key] {
+            if Set(tap.procs) == Set(g.procs) { tap.gain.pointee = gain; return }
+            tap.teardown(); taps[g.key] = nil          // process list changed: rebuild
+        }
+        if gain == 1.0 { return }                      // nothing to do until it differs from 100%
+        guard let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { return }
+        var err = ""
+        if let tap = AppTap(procs: g.procs, outputUID: uid, gain: gain, error: &err) {
+            taps[g.key] = tap
+        } else {
+            gains[g.key] = 1.0
+            alert(err)
+        }
+    }
+
+    #if DIAGNOSTICS
+    @objc func showDiagnostics() {
+        var t = "macOS \(ProcessInfo.processInfo.operatingSystemVersionString)\n"
+        let out = defaultOutputID()
+        t += "Default output: \(stringProp(out, kAudioObjectPropertyName) ?? "?") [\(stringProp(out, kAudioDevicePropertyDeviceUID) ?? "?")]\n\n"
+        t += "Processes with audio:\n"
+        for p in audioProcesses() {
+            t += "  pid \(p.pid) \(p.bundleID) running=\(isRunningOutput(p))\n"
+        }
+        t += "\nGroups:\n"
+        for g in group(audioProcesses().filter(isRunningOutput)) { t += "  \(g.name) key=\(g.key) procs=\(g.procs)\n" }
+        t += "\nGains: \(gains)\n\nActive taps:\n"
+        for (k, tap) in taps { t += "  \(k) gain=\(tap.gain.pointee) \(tap.statsText)\n" }
+        t += "\nLog:\n" + logLines.suffix(25).joined(separator: "\n")
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string)
+        let a = NSAlert(); a.messageText = "DuckFree diagnostics (copied to clipboard)"
+        a.informativeText = String(t.prefix(1500)); a.runModal()
+    }
+
+    #endif
+
+    @objc func toggleLaunchAtLogin() {
+        let svc = SMAppService.mainApp
+        do {
+            if svc.status == .enabled { try svc.unregister() } else { try svc.register() }
+        } catch {
+            alert("Could not change the login item: \(error.localizedDescription)\n\nMove DuckFree to your Applications folder and try again.")
+            return
+        }
+        if svc.status == .requiresApproval {
+            alert("macOS needs your approval. Open System Settings > General > Login Items and allow DuckFree.")
+        }
+    }
+
+    @objc func showAbout() {
+        let a = NSAlert()
+        a.messageText = "DuckFree 1.0"
+        a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
+        a.addButton(withTitle: "OK")
+        a.addButton(withTitle: "github.com/sudoresolve")
+        if a.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(URL(string: "https://github.com/sudoresolve")!)
+        }
+    }
+
+    func alert(_ text: String) {
+        let a = NSAlert(); a.messageText = "DuckFree"; a.informativeText = text; a.runModal()
+    }
+
+    @objc func resetAction() { resetAll() }
+    func resetAll() {
+        for (k, t) in taps { dlog("reset \(k): gain=\(t.gain.pointee) \(t.statsText)") }
+        for (_, t) in taps { t.teardown() }
+        taps.removeAll(); gains.removeAll()
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()
