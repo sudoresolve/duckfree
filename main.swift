@@ -42,6 +42,15 @@ func defaultOutputID() -> AudioDeviceID {
     return id
 }
 
+func routeSignature() -> String {
+    let id = defaultOutputID()
+    var a = addr(kAudioDevicePropertyNominalSampleRate)
+    var rate: Float64 = 0
+    var size = UInt32(MemoryLayout<Float64>.size)
+    AudioObjectGetPropertyData(id, &a, 0, nil, &size, &rate)
+    return "\(id)@\(rate)"
+}
+
 // MARK: - Finding apps that make sound
 
 struct AudioProc { let obj: AudioObjectID; let pid: pid_t; let bundleID: String }
@@ -280,7 +289,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Only apps that are playing sound right now. Other audio-rerouting tools
     // (e.g. Unduck) are left out: tapping them silences everything.
     func visibleGroups() -> [AppGroup] {
-        group(audioProcesses().filter { isRunningOutput($0) && !$0.bundleID.lowercased().contains("unduck") })
+        let procs = audioProcesses().filter { !$0.bundleID.lowercased().contains("unduck") }
+        let playing = Set(procs.filter(isRunningOutput).map { $0.obj })
+        // group ALL of an app's audio processes (so helpers that start later are covered),
+        // but only list apps that are playing sound right now
+        var out = group(procs).filter { $0.procs.contains(where: playing.contains) }
+        if !showFaceTime { out.removeAll { isCallKey($0.key) } }
+        return out
+    }
+
+    var showFaceTime = UserDefaults.standard.bool(forKey: "showFaceTime")
+    func isCallKey(_ key: String) -> Bool { key.hasPrefix("name:FaceTime") }
+
+    var lastRoute: String?
+
+    // Keep taps in step with macOS: rebuild them when the output device or its sample rate
+    // changes, or when an app's set of audio processes changes (FaceTime restarts its audio
+    // when a screen share starts or ends).
+    func maintainTaps() {
+        guard !taps.isEmpty else { lastRoute = nil; return }
+        let sig = routeSignature()
+        let routeChanged = lastRoute != nil && lastRoute != sig
+        lastRoute = sig
+        let procs = audioProcesses().filter { !$0.bundleID.lowercased().contains("unduck") }
+        let all = Dictionary(uniqueKeysWithValues: group(procs).map { ($0.key, $0) })
+        for (k, t) in taps {
+            guard let g = all[k] else { continue }
+            if routeChanged || Set(g.procs) != Set(t.procs) { retap(k, procs: g.procs) }
+        }
+    }
+
+    func retap(_ key: String, procs: [AudioObjectID]) {
+        guard let old = taps[key] else { return }
+        let g = old.gain.pointee
+        old.teardown(); taps[key] = nil
+        guard let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { gains[key] = nil; return }
+        var err = ""
+        if let t = AppTap(procs: procs, outputUID: uid, gain: g, error: &err) {
+            taps[key] = t; dlog("retapped \(key)")
+        } else {
+            gains[key] = nil; dlog("retap failed \(key): \(err)")
+        }
+    }
+
+    @objc func toggleFaceTime() {
+        showFaceTime.toggle()
+        UserDefaults.standard.set(showFaceTime, forKey: "showFaceTime")
+        if !showFaceTime {
+            for k in Array(taps.keys) where isCallKey(k) { taps[k]?.teardown(); taps[k] = nil; gains[k] = nil }
+        }
     }
 
     func signature(_ groups: [AppGroup]) -> [String] {
@@ -299,6 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func tick() {
         cleanupDeadTaps()
+        if !sliderDragging { maintainTaps() }
         guard menuOpen, !sliderDragging, let menu = item.menu else { return }
         let groups = visibleGroups()
         if signature(groups) != shownSignature { rebuild(menu, groups) }
@@ -334,6 +392,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         diag.target = self; menu.addItem(diag)
         #endif
         menu.addItem(.separator())
+        let ft = NSMenuItem(title: "Allow adjusting FaceTime's own volume", action: #selector(toggleFaceTime), keyEquivalent: "")
+        ft.target = self; ft.state = showFaceTime ? .on : .off
+        menu.addItem(ft)
         let login = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -429,7 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.0"
+        a.messageText = "DuckFree 1.1"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")

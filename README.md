@@ -14,7 +14,8 @@ DuckFree lists the apps that are playing sound right now, each with a slider fro
 
 - independent volume for each app, all through the same speaker
 - the ability to boost an app that FaceTime has turned down
-- a slider for FaceTime itself, so you can set the call volume separately
+
+DuckFree leaves FaceTime's own audio alone by default, so your call volume is never touched. You only need sliders for the *other* apps. If you do want a slider for FaceTime itself, turn on **Allow adjusting FaceTime's own volume** in the menu (this can change call audio, so it is off by default).
 
 It was tested on one Mac (macOS 27.2.1, MacBook Pro speakers) with FaceTime and Chrome. Results on other setups may differ; issues and feedback are welcome.
 
@@ -39,7 +40,7 @@ Click the slider icon in the menu bar and drag an app's slider. The list updates
 ## Known limits
 
 - **Don't run it alongside other tools that reroute app audio** (other mixers, other "unduck" utilities, loopback drivers on the same apps). Two programs taking over the same audio conflict, and the result can be silence, doubled audio or a loud glitch when one lets go. DuckFree hides a tool called "unduck" from its list for this reason.
-- If you change your output device (for example, plug in headphones) while an app is adjusted, press **Reset all** and set the slider again.
+- DuckFree rebuilds its audio paths automatically when your output device or its sample rate changes. If something still sounds wrong after a change, press **Reset all** and set the slider again.
 - Apps that play audio through several helper processes (browsers, for example) are grouped under the main app. Safari's audio comes through system processes and appears as "Safari / WebKit".
 - Some system helpers have friendly names, for example "FaceTime" for FaceTime's audio process and "Siri & Dictation" for the speech service. Others show a raw process name.
 
