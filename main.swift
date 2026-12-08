@@ -345,7 +345,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // app by roughly 20-30 dB. DuckFree mutes those apps' direct audio, replays it boosted by
     // `duckBoostDB`, and macOS's own attenuation then brings it back to a normal level.
     let othersKey = "others"
-    var duckBoostDB: Float = (UserDefaults.standard.object(forKey: "duckBoostDB") as? Float) ?? 15
+    var duckBoostDB: Float = (UserDefaults.standard.object(forKey: "duckBoostDB") as? Float) ?? 10
     var callActive = false
     var callOnCount = 0
     var ftObjs: [AudioObjectID] = []
@@ -522,7 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(ft)
         let comp = NSMenuItem(title: "FaceTime duck compensation", action: nil, keyEquivalent: "")
         let sub = NSMenu()
-        for db in [0, 10, 15, 20, 25, 30] {
+        for db in [0, 5, 10, 15, 20] {
             let mi = NSMenuItem(title: db == 0 ? "Off" : "+\(db) dB", action: #selector(setDuckBoost(_:)), keyEquivalent: "")
             mi.target = self; mi.tag = db; mi.state = Int(duckBoostDB) == db ? .on : .off
             sub.addItem(mi)
@@ -552,7 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pct.font = .menuFont(ofSize: 12)
         pct.textColor = .secondaryLabelColor
 
-        let slider = GainSlider(value: Double(gains[g.key] ?? 1.0), minValue: 0, maxValue: 4,
+        let slider = GainSlider(value: Double(gains[g.key] ?? 1.0), minValue: 0, maxValue: 2,
                                 target: self, action: #selector(sliderChanged(_:)))
         slider.frame = NSRect(x: 14, y: 4, width: 232, height: 18)
         slider.key = g.key; slider.valueLabel = pct; slider.appGroup = g
@@ -564,7 +564,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func sliderChanged(_ s: GainSlider) {
         var v = Float(s.doubleValue)
-        if abs(v - 1.0) < 0.05 { v = 1.0; s.doubleValue = 1.0 }   // snap to 100%
+        if abs(v - 1.0) < 0.03 { v = 1.0; s.doubleValue = 1.0 }   // snap to 100%
         s.valueLabel?.stringValue = "\(Int((v * 100).rounded()))%"
         gains[s.key] = v
         dlog("slider \(s.key) -> \(v)")
@@ -626,7 +626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.4"
+        a.messageText = "DuckFree 1.4.2"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")
