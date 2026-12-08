@@ -94,8 +94,6 @@ func owningApp(_ pid: pid_t) -> NSRunningApplication? {
 
 // System daemons that make sound on behalf of an app the user knows by another name.
 let friendlyNames: [String: String] = [
-    "com.apple.avconferenced": "FaceTime",
-    "com.apple.TelephonyUtilities": "FaceTime / Phone",
     "com.apple.mediaremoted": "Now Playing",
     // CoreSpeech is the system speech service behind Siri, Dictation and Voice Control.
     "com.apple.CoreSpeech": "Siri & Dictation",
@@ -109,11 +107,20 @@ let friendlyNames: [String: String] = [
     "com.apple.PowerChime": "System Sounds",
 ]
 
+func isFaceTimeProcess(_ bundleID: String) -> Bool {
+    bundleID == "com.apple.avconferenced" || bundleID == "com.apple.TelephonyUtilities"
+        || bundleID.lowercased().hasPrefix("com.apple.facetime")
+}
+
 func group(_ procs: [AudioProc]) -> [AppGroup] {
     var groups: [String: AppGroup] = [:]
     for p in procs {
         let key: String, name: String
-        if let app = owningApp(p.pid) {
+        if isFaceTimeProcess(p.bundleID) {
+            // FaceTime's audio moves between its app and its background daemon during a call
+            // (for example around screen shares), so they must be one entry.
+            key = "facetime"; name = "FaceTime"
+        } else if let app = owningApp(p.pid) {
             key = "app:\(app.processIdentifier)"
             name = app.localizedName ?? p.bundleID
         } else if p.bundleID.hasPrefix("com.apple.WebKit") {
@@ -299,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     var showFaceTime = UserDefaults.standard.bool(forKey: "showFaceTime")
-    func isCallKey(_ key: String) -> Bool { key.hasPrefix("name:FaceTime") }
+    func isCallKey(_ key: String) -> Bool { key == "facetime" }
 
     var lastRoute: String?
 
@@ -490,7 +497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.1"
+        a.messageText = "DuckFree 1.2"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")
