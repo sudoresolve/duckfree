@@ -350,6 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var callOnCount = 0
     var ftObjs: [AudioObjectID] = []
     var callTimer: Timer?
+    var pendingOthers: Set<AudioObjectID>?   // a changed process set must be seen twice before we rebuild
 
     func boostLinear() -> Float { callActive ? powf(10, duckBoostDB / 20) : 1 }
 
@@ -363,11 +364,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // Everything that isn't FaceTime, DuckFree itself, or already tapped on its own.
+    // Only audio that belongs to a regular app the user runs (plus browser/WebKit helpers).
+    // System daemons are never captured: some of them carry parts of the call's own audio, and
+    // capturing those would replay the call itself from DuckFree, where macOS ducks it.
+    func isUserApp(_ p: AudioProc) -> Bool {
+        if p.bundleID.hasPrefix("com.apple.WebKit") { return true }
+        guard let app = owningApp(p.pid) else { return false }
+        return !(app.bundleIdentifier ?? "").lowercased().hasPrefix("com.apple.facetime")
+    }
+
     func othersProcs() -> [AudioObjectID] {
         let tappedElsewhere = Set(taps.filter { $0.key != othersKey }.values.flatMap { $0.procs })
         return audioProcesses()
             .filter { !isFaceTimeProcess($0.bundleID) && !$0.bundleID.lowercased().contains("unduck")
-                      && !tappedElsewhere.contains($0.obj) }
+                      && !tappedElsewhere.contains($0.obj) && isUserApp($0) }
             .map { $0.obj }
     }
 
@@ -434,8 +444,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let all = Dictionary(uniqueKeysWithValues: group(procs).map { ($0.key, $0) })
         for (k, t) in taps {
             if k == othersKey {
-                let p = othersProcs()
-                if !p.isEmpty, routeChanged || Set(p) != Set(t.procs) { retap(k, procs: p) }
+                let p = Set(othersProcs())
+                if p.isEmpty { continue }
+                if routeChanged || (p != Set(t.procs) && pendingOthers == p) {
+                    pendingOthers = nil
+                    dlog("others changed: rebuilding (routeChanged=\(routeChanged))")
+                    retap(k, procs: Array(p))
+                } else {
+                    pendingOthers = (p != Set(t.procs)) ? p : nil
+                }
                 continue
             }
             guard let g = all[k] else { continue }
@@ -603,6 +620,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for g in group(audioProcesses().filter(isRunningOutput)) { t += "  \(g.name) key=\(g.key) procs=\(g.procs)\n" }
         t += "\nCall active: \(callActive), boost \(duckBoostDB) dB, FaceTime procs \(ftObjs), mic in use: \(ftObjs.map { isRunningInput($0) })\nGains: \(gains)\n\nActive taps:\n"
         for (k, tap) in taps { t += "  \(k) gain=\(tap.gain.pointee) \(tap.statsText)\n" }
+        let names = Dictionary(uniqueKeysWithValues: audioProcesses().map { ($0.obj, $0.bundleID) })
+        t += "\nTapped processes:\n"
+        for (k, tap) in taps { t += "  \(k): " + tap.procs.map { names[$0] ?? "?" }.sorted().joined(separator: ", ") + "\n" }
         t += "\nLog:\n" + logLines.suffix(25).joined(separator: "\n")
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(t, forType: .string)
         let a = NSAlert(); a.messageText = "DuckFree diagnostics (copied to clipboard)"
@@ -626,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.4.2"
+        a.messageText = "DuckFree 1.4.3"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")

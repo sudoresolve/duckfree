@@ -28,6 +28,8 @@ While a FaceTime call is active, macOS lowers every other app by roughly 20-30 d
 3. macOS then applies its usual attenuation, and the audio lands back near its normal level.
 4. A limiter that knows about the boost keeps loud audio from clipping, and the boost is released within a fraction of a second when the call ends.
 
+Only apps you run are compensated (browsers, music, video and so on). macOS system sounds and the call's own audio are left alone.
+
 During a call an **Everything else (during call)** slider appears, and your per-app sliders keep working on top of the compensation.
 
 Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10, +15 or +20 dB). The default is +10 dB, which worked best in testing. The right amount can vary by Mac and macOS version, so if other apps sound too quiet or too loud during a call, change the setting.
