@@ -158,6 +158,7 @@ final class AppTap {
     let procs: [AudioObjectID]
     let gain = UnsafeMutablePointer<Float>.allocate(capacity: 1)
     let boost = UnsafeMutablePointer<Float>.allocate(capacity: 1)   // call-duck compensation (linear)
+    let createdAt = Date()
     let stats: UnsafeMutablePointer<Int> = {
         let p = UnsafeMutablePointer<Int>.allocate(capacity: 6); p.initialize(repeating: 0, count: 6); return p
     }()
@@ -331,7 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let playing = Set(procs.filter(isRunningOutput).map { $0.obj })
         // group ALL of an app's audio processes (so helpers that start later are covered),
         // but only list apps that are playing sound right now
-        var out = group(procs).filter { $0.procs.contains(where: playing.contains) }
+        let userObjs = Set(procs.filter(isUserApp).map { $0.obj })
+        var out = group(procs).filter {
+            $0.procs.contains(where: playing.contains) && (isCallKey($0.key) || $0.procs.contains(where: userObjs.contains))
+        }
         if !showFaceTime { out.removeAll { isCallKey($0.key) } }
         if callActive, let o = taps[othersKey] {
             out.append(AppGroup(key: othersKey, name: "Everything else (during call)", procs: o.procs))
@@ -350,6 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var callOnCount = 0
     var ftObjs: [AudioObjectID] = []
     var callTimer: Timer?
+    var othersAttempts = 0                   // the "everything else" tap is retried a few times if it never starts
+    var othersFailed = false
     var pendingOthers: Set<AudioObjectID>?   // a changed process set must be seen twice before we rebuild
 
     func boostLinear() -> Float { callActive ? powf(10, duckBoostDB / 20) : 1 }
@@ -382,7 +388,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func ensureOthers() {
-        guard callActive, duckBoostDB > 0, taps[othersKey] == nil else { return }
+        guard callActive, duckBoostDB > 0, !othersFailed, UserDefaults.standard.bool(forKey: "everythingElse"),
+              taps[othersKey] == nil else { return }
         let procs = othersProcs()
         guard !procs.isEmpty, let uid = stringProp(defaultOutputID(), kAudioDevicePropertyDeviceUID) else { return }
         var err = ""
@@ -391,6 +398,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             dlog("others tap created: \(procs.count) processes")
         } else {
             dlog("others tap failed: \(err)")
+        }
+    }
+
+    // A tap whose audio callback never ran is dead weight: drop it (and retry the "everything else" tap).
+    func removeStalledTaps() {
+        for (k, t) in taps where Date().timeIntervalSince(t.createdAt) > 3 && t.stats[0] == 0 {
+            dlog("tap \(k) never started; removing")
+            t.teardown(); taps[k] = nil
+            if k == othersKey {
+                othersAttempts += 1
+                if othersAttempts >= 1 { othersFailed = true; dlog("giving up on the everything-else tap for this call") }
+            } else {
+                gains[k] = nil
+            }
         }
     }
 
@@ -404,8 +425,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         callActive = active
         dlog("call \(active ? "started" : "ended"): boost=\(duckBoostDB) dB")
         if active {
-            ensureOthers()
-            applyBoost()
+            othersAttempts = 0; othersFailed = false
+            applyBoost()          // the one-second tick creates the "everything else" tap
         } else {
             // Drop the boost first, then hand the audio straight back to the apps.
             for (k, t) in taps where !isCallKey(k) { t.boost.pointee = 1 }
@@ -415,6 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // Runs 10x a second so the boost is released almost as soon as the call's microphone stops.
     func callTick() {
+        guard duckBoostDB > 0 else { if callActive { setCall(false) }; callOnCount = 0; return }
         let on = ftObjs.contains(where: isRunningInput)
         callOnCount = on ? callOnCount + 1 : 0
         if !callActive, duckBoostDB > 0, callOnCount >= 3 { setCall(true) }
@@ -497,7 +519,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func tick() {
         cleanupDeadTaps()
-        refreshFaceTimeProcs()
+        removeStalledTaps()
+        if callActive { ensureOthers(); applyBoost() }
+        if duckBoostDB > 0 { refreshFaceTimeProcs() }
         if !sliderDragging { maintainTaps() }
         guard menuOpen, !sliderDragging, let menu = item.menu else { return }
         let groups = visibleGroups()
@@ -646,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.4.3"
+        a.messageText = "DuckFree 1.5"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")

@@ -1,40 +1,30 @@
 # DuckFree
 
-A small menu-bar app for macOS that gives every app its own volume slider, so you can turn your music or video back up while FaceTime is ducking it.
+A small menu-bar app for macOS that gives every app its own volume slider, and can turn your music or video back up while a FaceTime call is lowering it.
 
 Created by [sudoresolve](https://github.com/sudoresolve). MIT licensed.
 
 ## The problem
 
-When you're on a FaceTime call, macOS lowers the volume of all other audio. There is no setting to turn that off, and the Accessibility "audio ducking" option doesn't affect FaceTime.
+When you're on a FaceTime call, macOS lowers the volume of all other audio ("ducking"). There is no setting to turn that off, and the Accessibility "audio ducking" option doesn't affect FaceTime.
 
 ## What DuckFree does
 
-DuckFree lists the apps that are playing sound right now, each with a slider from 0% to 200%. Moving a slider takes over that app's audio and replays it through your current speaker at the volume you chose. That gives you:
+DuckFree lists the apps that are playing sound right now, each with a slider from 0% to 200%. Moving a slider takes over that app's audio and replays it through your current speaker at the volume you chose. That gives you independent volume for each app, all through the same speaker.
 
-- independent volume for each app, all through the same speaker
-- the ability to boost an app that FaceTime has turned down (up to 200%, with a soft limiter that rounds off peaks so boosts distort less than hard clipping; below 100% the audio is untouched)
+During a FaceTime call it also compensates for the ducking (see below), so the apps you've adjusted stay close to their normal volume.
 
-DuckFree leaves FaceTime's own call audio alone by default, so your call volume is never touched. You only need sliders for the *other* apps. If you do want a slider for FaceTime itself, turn on **Allow adjusting FaceTime's own volume** in the menu (this can change call audio, so it is off by default).
+DuckFree leaves FaceTime's own call audio alone by default, so your call volume is never touched. If you do want a slider for FaceTime itself, turn on **Allow adjusting FaceTime's own volume** in the menu. This can change call audio, so it is off by default.
 
-It was tested on one Mac (macOS 27.2.1, MacBook Pro speakers) with FaceTime and Chrome. Results on other setups may differ; issues and feedback are welcome.
+It has been tested on one Mac (macOS 27.2.1, MacBook Pro speakers) with FaceTime and Chrome. Results on other setups may differ. Feedback and bug reports are welcome.
 
-## FaceTime duck compensation (experimental)
+## Known macOS issue DuckFree does not fix
 
-While a FaceTime call is active, macOS lowers every other app by roughly 20-30 dB, and that attenuation happens after any app (including DuckFree) has sent its audio, so simply turning a slider up cannot undo it. DuckFree works around it by compensating in advance:
+After a FaceTime **screen share (we saw it with remote control)**, the volume of the call itself can drop and stay low. We confirmed it happens with DuckFree not running, so it is a macOS/FaceTime problem, and **DuckFree does not aim to fix it**.
 
-1. It detects a call by watching whether FaceTime's microphone is in use.
-2. It mutes the other apps' direct audio and replays it louder by a fixed amount (the compensation).
-3. macOS then applies its usual attenuation, and the audio lands back near its normal level.
-4. A limiter that knows about the boost keeps loud audio from clipping, and the boost is released within a fraction of a second when the call ends.
+**The only fix we know of is to end the FaceTime call and start it again.** An experiment that asked macOS to stop ducking through an Apple-internal call did not help and was removed.
 
-Only apps you run are compensated (browsers, music, video and so on). macOS system sounds and the call's own audio are left alone.
-
-During a call an **Everything else (during call)** slider appears, and your per-app sliders keep working on top of the compensation.
-
-Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10, +15 or +20 dB). The default is +10 dB, which worked best in testing. The right amount can vary by Mac and macOS version, so if other apps sound too quiet or too loud during a call, change the setting.
-
-**Safety:** this boosts audio by a large factor. If the boost were ever active while macOS is *not* ducking, audio would be very loud. Keep your Mac's volume at a moderate level when you first try it, and press **Reset all to 100%** or set compensation to **Off** if anything sounds wrong. It has been tested on one Mac only.
+If you run into this, please report it to Apple with Feedback Assistant (open the Feedback Assistant app, choose FaceTime, and describe the steps: start a call, share your screen, stop sharing, and the call volume drops). Reports from users are the most likely way for it to get fixed.
 
 ## Requirements
 
@@ -54,14 +44,32 @@ Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10
 Click the slider icon in the menu bar and drag an app's slider. The list updates while the menu is open, and apps that stop playing drop off it. An app you adjusted keeps its setting while it's running but quiet, such as paused music.
 
 - **Reset all to 100%** hands every app's audio back to normal.
+- **FaceTime duck compensation** sets the boost used during calls (see below).
 - **Launch at Login** starts DuckFree when you log in. Run DuckFree from the Applications folder for this to work. macOS may ask you to approve it under System Settings > General > Login Items.
+
+## FaceTime duck compensation
+
+While a FaceTime call is active, macOS lowers other apps by a large amount, and that happens after an app (including DuckFree) has sent its audio, so turning a slider up alone cannot undo it. DuckFree compensates in advance:
+
+1. It detects a call by watching whether FaceTime's microphone is in use.
+2. For apps you have adjusted, it replays their audio louder by a fixed amount (the compensation).
+3. macOS then applies its usual attenuation, and the audio lands back near its normal level.
+4. A limiter that knows about the boost keeps loud audio from clipping, and the boost is released within a fraction of a second when the call ends.
+
+Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10, +15 or +20 dB). The default is +10 dB, which worked best in testing. The right amount can vary by Mac and macOS version, so if other apps sound too quiet or too loud during a call, change the setting.
+
+**How to use it:** compensation applies to apps that DuckFree is already managing. Before your call, move an app's slider away from 100% once (then you can put it back to 100%). DuckFree keeps that app ready until you press **Reset all** or the app quits. Only apps you run are compensated (browsers, music, video and so on); macOS system sounds and the call's own audio are left alone.
+
+**Safety:** this boosts audio by a large factor. If the boost were ever active while macOS is *not* ducking, audio would be very loud. Keep your Mac's volume at a moderate level when you first try it, and press **Reset all to 100%** or set compensation to **Off** if anything sounds wrong.
+
+**Experimental: "everything else".** DuckFree also has an option to compensate every app automatically during a call, without arming each one. It did not start working on the author's Mac, so it is off by default. To try it: `defaults write io.github.sudoresolve.duckfree everythingElse -bool true`, then restart DuckFree. To turn it off again: `defaults delete io.github.sudoresolve.duckfree everythingElse`.
 
 ## Known limits
 
 - **Don't run it alongside other tools that reroute app audio** (other mixers, other "unduck" utilities, loopback drivers on the same apps). Two programs taking over the same audio conflict, and the result can be silence, doubled audio or a loud glitch when one lets go. DuckFree hides a tool called "unduck" from its list for this reason.
 - DuckFree rebuilds its audio paths automatically when your output device or its sample rate changes. If something still sounds wrong after a change, press **Reset all** and set the slider again.
 - Apps that play audio through several helper processes (browsers, for example) are grouped under the main app. Safari's audio comes through system processes and appears as "Safari / WebKit".
-- Some system helpers have friendly names, for example "FaceTime" for FaceTime's audio process and "Siri & Dictation" for the speech service. Others show a raw process name.
+- Compensation needs FaceTime to be using the microphone to detect the call.
 
 ## Build from source
 
@@ -70,6 +78,8 @@ xcode-select --install     # once, if you don't have the command-line tools
 ./build.sh                 # produces DuckFree.dmg
 ./build.sh --diagnostics   # produces DuckFree-Diagnostics.dmg with a Diagnostics menu item
 ```
+
+The diagnostics build adds a menu item that copies a report (output device, audio processes, active taps, recent log) to the clipboard. It's useful when filing a bug report. The normal build leaves it out and doesn't log anything.
 
 ### Signed and notarized builds (optional)
 
@@ -82,9 +92,7 @@ xcrun notarytool store-credentials duckfree-notary --apple-id <email> --team-id 
 DEVELOPER_ID="Developer ID Application: Your Name (TEAMID)" NOTARY_PROFILE=duckfree-notary ./build.sh
 ```
 
-`DEVELOPER_ID` alone signs with your certificate. Adding `NOTARY_PROFILE` also notarizes and staples the app and the DMG. Without either, the script makes an ad-hoc signed build as before.
-
-The diagnostics build adds a menu item that copies a report (output device, audio processes, active taps, recent log) to the clipboard. It's useful when filing a bug report. The normal build leaves it out and doesn't log anything.
+`DEVELOPER_ID` alone signs with your certificate. Adding `NOTARY_PROFILE` also notarizes and staples the app and the DMG. Without either, the script makes an ad-hoc signed build.
 
 ## Credits
 
