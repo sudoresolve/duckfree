@@ -25,6 +25,8 @@ rm -rf build && mkdir -p "$APP/Contents/MacOS"
 swiftc -O ${FLAGS[@]+"${FLAGS[@]}"} -target "$(uname -m)-apple-macos14.2" main.swift -o "$APP/Contents/MacOS/DuckFree" \
   -framework Cocoa -framework CoreAudio -framework ServiceManagement
 cp Info.plist "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 
 if [[ "$SIGN_ID" == "-" ]]; then
   # Ad-hoc signature: no Apple account needed, but macOS will show a "could not verify" warning.

@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="DuckFree logo: a duck inside a red prohibition sign"></p>
+
 # DuckFree
 
 A small menu-bar app for macOS that gives every app its own volume slider, and can turn your music or video back up while a FaceTime call is lowering it.
@@ -60,6 +62,8 @@ Choose the amount under **FaceTime duck compensation** in the menu (Off, +5, +10
 
 **How to use it:** compensation applies to apps that DuckFree is already managing. Before your call, move an app's slider away from 100% once (then you can put it back to 100%). DuckFree keeps that app ready until you press **Reset all** or the app quits. Only apps you run are compensated (browsers, music, video and so on); macOS system sounds and the call's own audio are left alone.
 
+**FaceTime itself (experimental):** if you turn on **Allow adjusting FaceTime's own volume** and move FaceTime's slider once before a call, the call audio is also replayed through DuckFree with the same compensation. Use headphones if the other person hears an echo, since this adds a small delay between the call audio and your speakers.
+
 **Safety:** this boosts audio by a large factor. If the boost were ever active while macOS is *not* ducking, audio would be very loud. Keep your Mac's volume at a moderate level when you first try it, and press **Reset all to 100%** or set compensation to **Off** if anything sounds wrong.
 
 **Experimental: "everything else".** DuckFree also has an option to compensate every app automatically during a call, without arming each one. It did not start working on the author's Mac, so it is off by default. To try it: `defaults write io.github.sudoresolve.duckfree everythingElse -bool true`, then restart DuckFree. To turn it off again: `defaults delete io.github.sudoresolve.duckfree everythingElse`.
@@ -78,6 +82,8 @@ xcode-select --install     # once, if you don't have the command-line tools
 ./build.sh                 # produces DuckFree.dmg
 ./build.sh --diagnostics   # produces DuckFree-Diagnostics.dmg with a Diagnostics menu item
 ```
+
+The app icon is original artwork (a duck in a prohibition sign) drawn for this project. Its source is `Resources/logo.svg`; `python3 tools/make_icons.py` regenerates the image files (it needs `rsvg-convert`).
 
 The diagnostics build adds a menu item that copies a report (output device, audio processes, active taps, recent log) to the clipboard. It's useful when filing a bug report. The normal build leaves it out and doesn't log anything.
 

@@ -1,12 +1,14 @@
-# DuckFree 1.5
+# DuckFree 1.7
 
 A menu-bar app for macOS 14.2+ that gives every app its own volume slider and compensates for FaceTime's audio ducking during calls.
 
 ## What's in this release
 
+- New app icon: a duck inside a "no" sign
+
 - Per-app volume sliders (0% to 200%) for apps that are playing audio, with a live-updating list
 - FaceTime duck compensation for apps you've adjusted (default +10 dB, adjustable in the menu), with a limiter and a fast release when the call ends
-- FaceTime's own call audio is left alone by default
+- FaceTime's own call audio is left alone by default (an experimental option can route it through DuckFree with the same compensation)
 - Launch at Login
 - Audio paths rebuild automatically when your output device or sample rate changes
 

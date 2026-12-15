@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DDE6F2"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2FB57A"/>
+      <stop offset="1" stop-color="#13764C"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#0B1B33" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- icon plate -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+
+  <!-- duck, facing right (drawn in a ~460 box, then scaled and centred) -->
+  <g transform="translate(244 270) scale(1.15)">
+    <clipPath id="bodyclip"><ellipse cx="185" cy="285" rx="158" ry="104" transform="rotate(9 185 285)"/></clipPath>
+    <!-- tail -->
+    <path d="M40 280 C14 248 8 212 18 178 C56 198 86 232 96 272 Z" fill="#2B2B2B"/>
+    <!-- body -->
+    <ellipse cx="185" cy="285" rx="158" ry="104" transform="rotate(9 185 285)" fill="#B9A68B"/>
+    <!-- chest -->
+    <circle cx="300" cy="278" r="92" fill="#7A4B2E" clip-path="url(#bodyclip)"/>
+    <!-- neck -->
+    <path d="M252 262 C255 214 258 176 264 140 L346 140 C346 178 346 218 334 262 C310 278 276 278 252 262 Z" fill="url(#head)"/>
+    <path d="M260 222 C292 244 322 244 342 222" fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linecap="round"/>
+    <!-- head -->
+    <circle cx="306" cy="104" r="74" fill="url(#head)"/>
+    <!-- bill -->
+    <path d="M366 92 C420 86 458 104 451 127 C441 152 388 152 358 135 Z" fill="#F7C61C"/>
+    <path d="M374 122 C402 130 428 128 444 118" fill="none" stroke="#D9A30E" stroke-width="5" stroke-linecap="round"/>
+    <!-- eye -->
+    <circle cx="325" cy="90" r="12" fill="#1A1A1A"/>
+    <circle cx="329.5" cy="85.5" r="4.2" fill="#FFFFFF"/>
+    <!-- wing -->
+    <path d="M96 272 C118 222 224 216 296 250 C284 312 196 342 122 320 C102 310 90 292 96 272 Z" fill="#8C7658"/>
+    <path d="M132 290 C186 276 244 278 284 292" fill="none" stroke="#3A6FD1" stroke-width="14" stroke-linecap="round"/>
+    <path d="M138 308 C186 296 240 298 274 308" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <!-- "no duck" sign -->
+  <g fill="none">
+    <circle cx="512" cy="512" r="322" stroke="#FFFFFF" stroke-width="86"/>
+    <line x1="284" y1="284" x2="740" y2="740" stroke="#FFFFFF" stroke-width="86"/>
+    <circle cx="512" cy="512" r="322" stroke="#E4302B" stroke-width="60"/>
+    <line x1="284" y1="284" x2="740" y2="740" stroke="#E4302B" stroke-width="60"/>
+  </g>
+</svg>

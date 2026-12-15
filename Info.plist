@@ -6,8 +6,9 @@
     <key>CFBundleDisplayName</key><string>DuckFree</string>
     <key>CFBundleIdentifier</key><string>io.github.sudoresolve.duckfree</string>
     <key>CFBundleExecutable</key><string>DuckFree</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>1.5</string>
+    <key>CFBundleShortVersionString</key><string>1.7</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>NSAudioCaptureUsageDescription</key><string>DuckFree captures individual apps' audio so it can change their volume.</string>

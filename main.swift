@@ -362,7 +362,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applyBoost() {
         let b = boostLinear()
-        for (k, t) in taps where !isCallKey(k) { t.boost.pointee = b }
+        for (_, t) in taps { t.boost.pointee = b }
     }
 
     func refreshFaceTimeProcs() {
@@ -429,7 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             applyBoost()          // the one-second tick creates the "everything else" tap
         } else {
             // Drop the boost first, then hand the audio straight back to the apps.
-            for (k, t) in taps where !isCallKey(k) { t.boost.pointee = 1 }
+            for (_, t) in taps { t.boost.pointee = 1 }
             removeOthers()
         }
     }
@@ -670,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func showAbout() {
         let a = NSAlert()
-        a.messageText = "DuckFree 1.5"
+        a.messageText = "DuckFree 1.7"
         a.informativeText = "A per-app volume mixer for the menu bar. It lets you turn other apps back up while FaceTime is ducking them.\n\nCreated by sudoresolve\nMIT License"
         a.addButton(withTitle: "OK")
         a.addButton(withTitle: "github.com/sudoresolve")
